@@ -1,61 +1,114 @@
 Extensions
 ==========
 
-All actions are decorated by some functionality, attached to their life flow. Such decorators called extensions and are provided with the API plugin.
+Extensions are event listeners that decorate actions (or services) with cross-cutting behavior — pagination, sorting, CORS, HATEOAS, relations, logging, etc. They are referenced by alias from the `Extension` arrays in the `Api.Service` config cascade and resolved through the CakePHP plugin namespace (e.g. `'CakeDC/Api.Cors'` → `CakeDC\Api\Service\Action\Extension\CorsExtension`).
 
-* Cors
-Purpose - all actions.
-Purpose to provide access to the API from another domain. 
-@todo implement configuration from extension config.
+Action-level extensions
+-----------------------
 
-* CrudAutocompleteList 
-Preparing lists for autocompleters on the client side.
+Configure under `Api.Service.<scope>.Action.<scope>.Extension`:
 
-* Nested
-Purpose - all CRUD actions.
-Provides filtering for (index and view) and patches form data (for add/edit requests) for nested services.
+```php
+'Action' => [
+    'default' => [
+        'Extension' => [
+            'CakeDC/Api.Cors',
+            'CakeDC/Api.Sort',
+            'CakeDC/Api.CrudHateoas',
+            'CakeDC/Api.CrudRelations',
+        ],
+    ],
+    'Index' => [
+        'Extension' => ['CakeDC/Api.Paginate'],
+    ],
+],
+```
 
-* CrudRelations
-Purpose - index and view actions.
-Listen for `include_relations` parameter and if it is present, add related models using ORM contain method to returned data.
+### Available action extensions
 
-* CrudHateoas
-Purpose - all CRUD actions.
-Metadata - `links`.
-For each of CRUD actions populate `links` metadata (see metadata section in this document).
-Each action have diferent links associated. They are similar to what we have in baked view pages.
-So index action has a link to add page, and edit page has links to view, delete and index.
-Additionaly if this service has nested services, links to them also will be appended in a similar way.
+| Alias | Scope | Listens to | Purpose |
+| ----- | ----- | ---------- | ------- |
+| `CakeDC/Api.Cors` | All actions | `Action.beforeProcess` | Adds CORS headers. Config: `origin` (default `['*']`), `methods`, `headers` (default includes `X-CSRF-Token`, `Content-Type`, `Authorization`), `maxAge` (default 300). |
+| `CakeDC/Api.Sort` | Index | `Action.Crud.onFindEntities` | Single-field sort. Reads `sort` and `direction` query params. Override field names via `sortField` / `directionField` config. |
+| `CakeDC/Api.ExtendedSort` | Index | `Action.Crud.onFindEntities` | Multi-field sort encoded as JSON in `sort` param, e.g. `?sort={"name":"asc","created":"desc"}`. |
+| `CakeDC/Api.Paginate` | Index | `Action.Crud.onFindEntities`, `Action.Crud.afterFindEntities` | Page/limit pagination. Reads `page` and `limit`. Emits `pagination: { page, limit, pages, count }` metadata. Config: `defaultLimit` (20). |
+| `CakeDC/Api.CursorPaginate` | Index | `Action.Crud.onFindEntities`, `Action.Crud.afterFindEntities` | Cursor pagination (Twitter-style). Reads `since_id` (forward) / `max_id` (backward) plus `count`. Emits prev/next links in metadata. |
+| `CakeDC/Api.Filter` | Index | `Action.Crud.onFindEntities` | Per-field `WHERE` from query params with operator suffixes: `field` (equality / `IN`), `field$ge`, `field$le`, `field$gt`, `field$lt`, `field$ne`, `field$like`, `field$llike` (left `%term`), `field$rlike` (right `term%`). |
+| `CakeDC/Api.CrudHateoas` | All CRUD | `Action.afterProcess` | Appends a `links` collection (self, add, edit, delete, index, plus relations and parent links for nested services). |
+| `CakeDC/Api.CrudRelations` | Index, View | `Action.Crud.onFindEntities`, `Action.Crud.onFindEntity` | Eager-loads related entities. Reads `include_relations=Authors,Comments` (or legacy `include_associations`). With `include_direct=1`, auto-includes all `BelongsTo` and `HasOne`. |
+| `CakeDC/Api.CrudAutocompleteList` | Index | `Action.Crud.onFindEntities` | When `autocomplete_list=1` is set, restricts the SELECT to the primary key plus the display field — useful for typeahead dropdowns. |
+| `CakeDC/Api.Nested` | All CRUD (auto-attached by `NestedCrudService`) | `Action.Crud.onFindEntities`, `Action.Crud.onFindEntity`, `Action.Crud.onPatchEntity` | Filters queries by parent FK on index/view and sets parent FK on patched entities for add/edit. Driven by the route's `parentId`. |
 
-* Filter
-Purpose - index action.
-Listen for parameters named the same as field names and construct conditions. Allows diferent suffixes to field names to specify like or comparissons.
-@todo discuss structures.
+Auth-related action extensions:
 
-* FilterParameter
-Purpose - index action.
-Listen for `filters` parameter which describes complex queries as JSON object and construct condition. 
-@todo discuss structures.
+| Alias | Purpose |
+| ----- | ------- |
+| `CakeDC/Api.Authentication` | Enforces identity for protected actions. Throws `UnauthenticatedException` when identity missing and the action isn't in `unauthenticatedActions`. Config: `requireIdentity` (default `true`), `identityAttribute`, `logoutRedirect`. |
+| `CakeDC/Api.UserFormatting` | Hooks `Action.Auth.onLoginFormat` and `Action.Auth.onRegisterFormat`. Strips `created`, `modified`, `is_superuser` from user payloads while preserving `api_token`. |
 
-* CursorPaginate
-Purpose - index action.
-Listen for `count`, `max_id` or `since_id` params by default, but allow to override it with settings.
-Provide paginate interface with `count`, `max_id` or by `count`, `since_id` parameters  that allow to have Twitter-style pagination for data that is actively added on the fly. Requires that table has field which is unique per item and ordered (it could use timestamp or numeric primary key).
+Service-level extensions
+------------------------
 
-* Paginate
-Purpose - index action.
-Metadata - `pagination`.
-Listen for `page`, `limit` params by default, but allow to override these with settings.
-Provides paginate interface with `page`, `limit` paramters as input.
+These attach to the **Service** (not an Action) and listen for service events. They are configured on the service class itself (typically as `$extensions = [...]`) rather than via `Api.Service.*.Action.*.Extension`.
 
-* ExtendedSort
-Purpose - index action.
-Metadata - `pagination`.
-Listen for `sort` param by default, but allow to override it with settings.
-Accept sort options as JSON object.
-Modify query for index action using ORM `order()` method based on `sort`. Where data in sort params are JSON packed object with fields and orders as key and values. Orders can be one of 'asc' or 'desc'.
+| Class | Listens to | Purpose |
+| ----- | ---------- | ------- |
+| `CakeDC\Api\Service\Extension\CollectionExtension` | `Service.beforeDispatch` | Registers `bulkAdd` / `bulkEdit` / `bulkDelete` routes (POST / PUT / DELETE on `/bulk`) for batch operations. See [collections.md](collections.md). |
+| `CakeDC\Api\Service\Extension\LogExtension` | `Service.beforeDispatch`, `Service.afterDispatch` | Logs URL, method, request payload, duration (ms), and result to the `api` log scope. Configurable via the `Api.Log` config block. |
+| `CakeDC\Api\Service\Extension\OptionsHandlerExtension` | `Service.beforeDispatch` | Short-circuits OPTIONS preflight requests, returning 200 with CORS headers. |
 
-* Sort
-Purpose - index action.
-Listen for `sort`, `direction` params by default, but allow to override it with settings.
-Modify query for index action using ORM `order()` method based `sort` and `direction` params.
+Writing a custom extension
+--------------------------
+
+An extension extends `CakeDC\Api\Service\Action\Extension\Extension` (action-level) or `CakeDC\Api\Service\Extension\Extension` (service-level) and implements `implementedEvents()`:
+
+```php
+namespace App\Service\Action\Extension;
+
+use Cake\Event\EventInterface;
+use CakeDC\Api\Service\Action\Extension\Extension;
+
+class CapitalizeNameExtension extends Extension
+{
+    public function implementedEvents(): array
+    {
+        return [
+            'Action.Crud.afterFindEntities' => 'capitalize',
+        ];
+    }
+
+    public function capitalize(EventInterface $event, $entities)
+    {
+        foreach ($entities as $entity) {
+            $entity->name = strtoupper($entity->name);
+        }
+    }
+}
+```
+
+Reference it from config:
+
+```php
+'Extension' => [
+    'CakeDC/Api.Cors',
+    'App.CapitalizeName', // resolved as App\Service\Action\Extension\CapitalizeNameExtension
+],
+```
+
+### Disabling an extension per action
+
+Set the extension entry to `false` at a more specific cascade level:
+
+```php
+'Service' => [
+    'reports' => [
+        'Action' => [
+            'Index' => [
+                'Extension' => [
+                    'CakeDC/Api.Paginate' => false, // disable pagination for /api/reports
+                ],
+            ],
+        ],
+    ],
+],
+```

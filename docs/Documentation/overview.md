@@ -1,193 +1,134 @@
+Overview
+========
 
-## Services
+The CakeDC API plugin exposes a versioned REST API in your CakePHP app using a **Service → Action** architecture. Each URL maps to a `Service` that hosts one or more `Action`s; the dispatch is orchestrated by a PSR-7 middleware chain mounted under `/api`.
 
-Service is central part of any API that concentrate all features(operations) realted to some application entity.
-Service define list of actions (operations) that performed on associated entity.
-For example, for RESTful service there could be described 4 default operations using HTTP verbs for each of CRUD operations.
+Request lifecycle
+-----------------
 
-Each Service could be an separate class located in src/Service folder, or request could be passed through default FallbackService that implements default behavior.
-Fallback service defined by setting Api.ServiceFallback and by default this is \CakeDC\Api\Service\FallbackService.
-
-### Service flow events
-
-* Service.beforeDispatch
-* Service.beforeProcess
-* Service.afterDispatch
-
-
-### Creating a Service
-
-To create a new **Service** first extend the CakeDC\Api\Service\Service class. The name of your service class should be the name of the **Service**, followed by "Service" suffix.
-
-```php
-namespace App\Service;
-
-use CakeDC\Api\Service\Service;
-
-class FooService extends Service {
-
-	// your code
-
-}
+```
+HTTP request
+   │
+   ▼
+ContainerInjectorMiddleware   ── attaches DI container to the request
+BodyParserMiddleware          ── decodes JSON / form / xml bodies
+ParseApiRequestMiddleware     ── matches URL, picks Service class, prepares Action
+AuthenticationMiddleware      ── runs identifiers / authenticators (Session, Form, Token, JWT)
+AuthorizationMiddleware       ── installs the Authorization service for the request
+RequestAuthorizationMiddleware── enforces ApiRbac on the matched Service/Action
+ProcessApiRequestMiddleware   ── dispatches the Action and renders the Result
+   │
+   ▼
+HTTP response
 ```
 
-The filename should follow the same nomenclature. However, the location of the file itself depends upon your *versioning* strategy.
+The middleware chain is declared as configuration (`Api.Middleware` in `config/api.php`) and built by `CakeDC\Api\Plugin::routes()`. Reordering or replacing any link is purely a config change — no code edits required.
 
-Service layer contemplates a versioned API if it is enabled by settings. Enabling it allow you to scale your **Services** by versioning them as your applications grows. The benefit of this isn't so obvious when developing your application internally, yet becomes very important if you expose your service as an external API.
+Core concepts
+-------------
 
-The *version* of your **Service** is determined by convention, this being the name of the subdirectory under ```app/Service/```, or in a plugin. For example, if the first version of your ```ExampleService``` were to be "v1", you'd create file ```app/Service/v1/ExampleService.php``` in ```App\Service\v1``` namespace.
+### Service
 
+A **Service** groups operations on a resource. Concrete bases:
 
-You can then create a new version of your **Service** by simply creating a new class under ```app/Service/v2/ExampleService.php```. **Services** may also be loaded from plugins using dot notation.
+| Class | Purpose |
+| ----- | ------- |
+| `Service` (abstract) | Generic base. Use when no Table is involved. |
+| `CrudService` (abstract) | Wires CRUD actions to an ORM Table. Override `$_table`, `$_idName`. |
+| `NestedCrudService` (abstract) | Adds parent-key handling for one level of nesting. |
+| `FallbackService` (concrete) | Default service used when no explicit class exists. Mirrors any table, including its `HasMany` children up to one level deep. Set via `Api.ServiceFallback`. |
+| `ListingService` (concrete) | Implements `/api/list` — returns all auto-discovered table services. |
+| `DescribeService` (concrete) | Implements `/api/describe/{service}` — returns schema, validators, associations. |
 
-### Routing
+A Service is discovered via the URL `/{prefix}/{service}/{action}`. `ServiceLocator` resolves the service name against:
 
-Returning back to newly created FooService class. It must have declared ```loadRoutes``` method that defines this service behavior. Inside this method we should not use default Router class, because we should not rewrite current cakephp router states during our service url analyze. Instead api plugin provide ```ApiRouter```.
+1. App's `App\Service\…` namespace (versioned: `App\Service\v1\…` when `useVersioning => true`).
+2. Each plugin listed in `Api.serviceLookupPlugins` plus `CakeDC/Api` itself.
+3. Falls back to `Api.ServiceFallback` if no class is found.
 
-Imagine we want to have /foo/publish action that should accept HTTP POST requests.
-In this case we define next ```loadRoutes``` function.
+### Action
 
-```php
+An **Action** is a single operation on a Service. Built-in action types:
 
-    public function loadRoutes()
-    {
-        ApiRouter::scope('/', $this->routerDefaultOptions(), function (RouteBuilder $routes) {
-            $routes->extensions($this->_extensions);
-            $options = [
-                'map' => [
-                    'publish' => ['action' => 'publish', 'method' => 'POST', 'path' => ''],
-                ]
-            ];
-            $routes->resources($this->name(), $options);
-        });
-	}
-```
+| Family | Classes |
+| ------ | ------- |
+| CRUD | `CrudIndexAction`, `CrudViewAction`, `CrudAddAction`, `CrudEditAction`, `CrudDeleteAction`, `CrudDescribeAction` |
+| Collection (bulk) | `Collection\AddEditAction`, `Collection\DeleteAction`, `Collection\CollectionAction` |
+| Introspection | `DescribeAction`, `ListAction`, `DummyAction` |
+| Auth | `LoginAction`, `RegisterAction`, `JwtLoginAction`, `JwtRefreshAction`, `JwtSocialLoginAction`, `SocialLoginAction`, `ResetPasswordAction`, `ResetPasswordRequestAction`, `ValidateAccountAction`, `ValidateAccountRequestAction` |
 
-### Action loading and mapping
+A Service resolves which Action to run by either:
 
-There provided two strategies to load actions.
+1. **`$_actionsClassMap`** — explicit map of action name → FQCN. `CrudService` uses this to map `index`, `view`, `add`, `edit`, `delete`, `describe` to the bundled `Crud*Action` classes. Override an entry to swap in your own action; remove one to disable a verb.
+2. **Convention** — `{ServiceName}{ActionName}Action` under the service's `Action` sub-namespace. For `App\Service\FooService` and action name `publish`, that's `App\Service\Action\FooPublishAction`.
 
-First strategy is based on service location namespace.
-In this case all actions supposed to located in Action sub-namespace.
+Custom routes are registered with `mapAction()` from inside the Service's `initialize()`. See [services.md](services.md) and [actions.md](actions.md).
 
-So if we have ```App\Service\FooService``` service and want to add ```publish``` action then we should create file ```App\Service\Action\FooPublishAction```, where ```Action``` that belongs to namespace ```App\Service\Action``` and class defined is 3 parts: **Foo** is a camelized service name, **Publish** is a camelized action name, and **Action** is a suffix.
+### Action lifecycle and events
 
-Second loading strategy could be achieved used ``` $_actionsClassMap ``` property. It contains map of action names and full class names, eg.
+Each Action runs `process()`, which dispatches a documented sequence of events. Listeners (such as extensions) can hook in or stop the flow.
 
-```php
-    protected $_actionsClassMap = [
-        'index' => '\CakeDC\Api\Service\Action\CrudIndexAction',
-        'view' => '\CakeDC\Api\Service\Action\CrudViewAction',
-    ];
-```
+| Order | Event | Stoppable | Notes |
+| ----- | ----- | --------- | ----- |
+| 1 | `Action.beforeProcess` | yes | First hook; passed `['action' => $this]`. |
+| 2 | `Action.onAuth` | yes | Action-level auth check. Extensions like `AuthenticationExtension` listen here. |
+| 3 | `Action.beforeValidate` | yes | If stopped, fires `Action.beforeValidateStopped` and returns the listener's result. |
+| 4 | (calls `validates()`) | — | Default returns `true`. Throw `ValidationException` on failure or return `false`. |
+| 5 | `Action.validationFailed` | — | Only when `validates()` returns false. |
+| 6 | `Action.beforeExecute` | yes | If stopped, fires `Action.beforeExecuteStopped`. |
+| 7 | (calls `execute()` or `action(...)`) | — | `action(...)` is invoked via reflection with route/request params bound by name; otherwise `execute()` runs. |
+| 8 | `Action.afterProcess` | — | Receives `['result' => $result]`. |
 
-## Actions
+`CrudAction` adds events around the ORM calls:
 
-Each service action defined extending Action class.
+| Event | Where | Payload |
+| ----- | ----- | ------- |
+| `Action.Crud.onFindEntities` | `_getEntities()` in Index | mutable Query — extensions modify it (Sort, Filter, Paginate, CrudRelations, Nested). |
+| `Action.Crud.afterFindEntities` | After `Index` runs the query | resultset + pagination metadata. |
+| `Action.Crud.onFindEntity` | `_getEntity()` in View/Edit/Delete | single-entity Query. |
+| `Action.Crud.onPatchEntity` | `_patchEntity()` in Add/Edit | entity + data being applied. |
 
-Action has execution life cycle.
+Service-level events (dispatched from `Service`):
 
-There are two ways to action business logic.
+| Event | Where | Purpose |
+| ----- | ----- | ------- |
+| `Service.beforeDispatch` | Before action resolution | Used by `CollectionExtension`, `LogExtension`, `OptionsHandlerExtension`. |
+| `Service.beforeProcess` | Before delegating to Action | Hook for cross-action setup. |
+| `Service.afterDispatch` | After response prepared | `LogExtension` measures duration here. |
 
-First way is define `action` method in user's action class, where argument are named same as input api endpoint parameters. (like in was enterprise plugin).
+### Extensions
 
-In other case action logic should located in `execute` method. In this case method does not accept any parameters and user should interact with
+Extensions decorate Actions (or Services) with cross-cutting behavior — pagination, sorting, CORS, HATEOAS, etc. They are simply event listeners, attached via the `Extension` arrays in the Service/Action config cascade. See [extensions.md](extensions.md).
 
+### Parsers and Renderers
 
-### Validation
+* **Parser** — converts the HTTP request into action input. The default `FormParser` reads body data on POST/PUT and query parameters otherwise. Configured by `Api.parser` or the Service's `parserClass`. See [parsers.md](parsers.md).
+* **Renderer** — converts the `Result` into the HTTP response. Built-ins: `JSend` (default), `Json`, `Xml`, `Raw`, `File`, `Flysystem`. Configured by `Api.renderer` or the Service's `rendererClass`. See [renderers.md](renderers.md).
 
-If action require input data validation it must overload ```validates()``` method that returns boolean result of validation or could throw ```ValidationException```. Such methods like index, or view obviously don't require any validation in it's lifecycle, and returns ```true``` by default.
+A complete catalog of dispatched events with their payloads is in [events.md](events.md).
 
-Please note, that action validation is not the same as model level validation. The action validation purpose is to validate action input data and check it correctnes and consistence, and in case it is invalid prevent stop action execution.
+### Auth (10.x)
 
-### Action flow events
+Authentication and authorization are delegated to the `cakephp/authentication` and `cakephp/authorization` plugin middlewares. `CakeDC\Api\ApiInitializer` is the single source of truth for which identifiers, authenticators, and policy resolvers are wired up:
 
-* Action.beforeProcess
-* Action.onAuth
-* Action.beforeValidate
-* Action.beforeValidateStopped
-* Action.validationFailed
-* Action.beforeExecute
-* Action.beforeExecuteStopped
-* Action.afterProcess
+* Identifiers: `JwtSubject`, `Password` (ORM), `Token` (`api_token` field).
+* Authenticators: `Session`, `CakeDC/Auth.Form`, `Token` (query param or header), `Jwt` (HS512, header `Authorization: Bearer …`).
+* Authorization: `MapResolver` wrapping `CollectionPolicy([RbacPolicy(ApiRbac)])`, plus the `OrmResolver` for entity-policy classes.
 
-### Crud and Nested Crud Services. Fallback service.
+RBAC rules live in `config/api_permissions.php` (copied from the shipped `.default`) — see [auth.md](auth.md).
 
-Crud service defines actions and parameters for RESTful crud API.
+Status codes
+------------
 
-Nested Crud service gentting parent params from routing system and if it is presents loads Nested extension for all actions.
+The framework normalizes common errors to HTTP codes:
 
-Fallback service is default implemeention of Nested Crud that defines routes for 1-level deep nesting.
-
-Crud actions define some events that depend on the type of action and more details could be checked in documentation.
-
-* Action.Crud.onPatchEntity (applied for add/edit actions)
-* Action.Crud.onFindEntities (applied for index action)
-* Action.Crud.afterFindEntities (applied for index action)
-* Action.Crud.onFindEntity (applied for view action)
-
-
-### Listing Service.
-
-Listing service returns list of all available in system services.
-
-## Extensions
-
-Any action are decorated by some functionality it is implements during it life flow. Such decorators called extensions and provided with api plugin.
-
-
-## Metadata
-
-Different extension could return additional info that extends returned by API data.
-In this case extension append payload data into Result object that used by renderers to build final output.
-
-This way such extensions like pagination or hateoas inteact with caller.
-
-## Request parser
-
-A **Request parser** provides the logic required by a **Service** to resolve requests input data.
-
-Each **Service** class defines it's **request parser** in the ```parserClass``` options property, and by default populated from Api.parser setting.
-
-## Renderers
-
-A **Renderer** provides the logic required by a **Service** to process the response and handle errors..
-
-Each **Service** class defines it's **renderer** in the ```rendererClass``` options property, , and by default populated from Api.renderer setting.
-
-Suported next renderers:
-
-* Json - JSON object.
-* JSend JSON object in JSend format. This is default renderer that configured in config/api.php configuration file.
-* Raw - returns data as it is provided.
-* Xml - format result data as xml.
-
-### JSend Response structure
-
-Each JSend object on top level has result and data items.
-Additionally all metadata appended here too.
-
-### Exceptions
-
-#### Links
-
-Links is a information how current api endpoint related with other endpoints.
-
-If we will talk about crud actions there defined next links:
-* index - have links to add action.
-* add - have links to index action.
-* edit - have links to edit, delete and index actions.
-* view - have links to edit, delete and index actions. Have links to index action of all nested services.
-
-#### Pagination/
-
-### Status Codes
-
-By default the **Service** automatically handles many of the common errors in a request. The following are the status codes returned by the API.
-
-* **401 Unauthorized:** If authentication is required but fails for the request.
-* **403 Forbidden:** If a private method is requested or the action is blacklisted.
-* **404 Not Found:** If the method is not defined on the **Service** class.
-* **405 Method Not Allowed:** If an invalid HTTP method is used for the request.
-* **409 Conflict:** If required arguments are missing from the request.
-* **500 Internal Server Error:** If an error is thrown and not handled by the **Service**.
+| Code | Meaning |
+| ---- | ------- |
+| 200 | OK |
+| 401 | Unauthenticated — credentials missing or invalid. |
+| 403 | Forbidden — authenticated but not authorized for the action. |
+| 404 | Service/action/record not found. |
+| 405 | HTTP method not allowed for this route. |
+| 409 | Required argument missing / conflicting state. |
+| 422 | Validation failed (entity errors returned in `data`). |
+| 500 | Unhandled error. |

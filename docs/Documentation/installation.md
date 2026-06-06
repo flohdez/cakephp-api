@@ -1,70 +1,114 @@
-# Installation
-
-## Composer
-
 Installation
-You can install this plugin into your CakePHP application using [composer](http://getcomposer.org/doc/00-intro.md).
+============
 
-The recommended way to install composer packages is:
+Requirements
+------------
 
-```
+* CakePHP 5.0+
+* PHP 8.1+
+* [cakedc/users](https://github.com/CakeDC/users) ^12.0
+
+The plugin depends transitively on `cakephp/authentication` and `cakephp/authorization`. Those plugins must also be loaded in your application — see [auth.md](auth.md) for the middleware wiring.
+
+Install via Composer
+--------------------
+
+```bash
 composer require cakedc/cakephp-api
 ```
 
-## Load the Plugin
+Load the plugin
+---------------
 
-Ensure the API Plugin is loaded in your config/bootstrap.php file
+In your `src/Application.php`:
 
 ```php
-Plugin::load('CakeDC/Api', ['bootstrap' => true, 'routes' => true]);
+public function bootstrap(): void
+{
+    parent::bootstrap();
+
+    $this->addPlugin('CakeDC/Users');
+    $this->addPlugin('Authentication');
+    $this->addPlugin('Authorization');
+    $this->addPlugin('CakeDC/Api', ['bootstrap' => true, 'routes' => true]);
+}
 ```
 
-## Configuration
-You can configure the api overwriting the api.php, how?
-we need to create an **api.php** file in the *config* folder. You can copy the existing configuration file
-under `vendor/cakedc/cakephp-api/config/api.php` and customize it for your application.
-Remember to load the new configuration file in `bootstrap.php`
+The `bootstrap => true` flag loads the plugin's default `config/api.php` into the `Api.*` config namespace. The `routes => true` flag mounts the `/api` route scope and registers the API middleware chain (see [middleware.md](middleware.md)).
+
+Override configuration
+----------------------
+
+The default `config/api.php` shipped with the plugin is loaded automatically when `bootstrap => true`. To override values, define a config array in your application and merge it after the plugin loads:
 
 ```php
-Plugin::load('CakeDC/Api', ['bootstrap' => false, 'routes' => true]);
-Configure::load('api');
-```
-
-CakePHP 4.x configuration loading form Application class:
-
-```php
-Configure::write('Api.config', ['api']);
-$this->addPlugin('CakeDC/Api', ['bootstrap' => true, 'routes' => true]);
-```
-In this case plugin will load default configuration file from CakeDC/Api/config/api.php
-and after that append the configuration from ./config/api.php
-
-If needed to overwrite one of sections in the default confugration file it is possible to pass
-config names as key and merge param as value of `Api.config` settings.
-
-Example, if we want merge api.php and overwrite specific node like Api.Middleware we can create addtional configuration file config/api_mw.php
-```php
+// config/api.php (your application copy)
 return [
-    'Api.Middleware' => [
-		// ... overwrite section here
-	]
+    'Api' => [
+        'renderer' => 'CakeDC/Api.Json',
+        'useVersioning' => true,
+        'Jwt' => [
+            'enabled' => true,
+            'AccessToken' => ['secret' => env('JWT_ACCESS_SECRET')],
+            'RefreshToken' => ['secret' => env('JWT_REFRESH_SECRET')],
+        ],
+    ],
 ];
 ```
-And in Application.php we will have
+
+Then load it from `Application::bootstrap()` *after* `addPlugin('CakeDC/Api', ...)`:
+
 ```php
-Configure::write('Api.config', ['api' => true, 'api_mw' => false]);
+Configure::load('api', 'default', true); // last arg = merge
+```
+
+You can also supply multiple override files by setting `Api.config` before adding the plugin:
+
+```php
+Configure::write('Api.config', ['api' => true, 'api_middleware' => true]);
 $this->addPlugin('CakeDC/Api', ['bootstrap' => true, 'routes' => true]);
 ```
 
-## OPTIONAL: User Plugin
+Each entry maps a config file name to its merge flag (`true` = merge, `false` = overwrite).
 
-We rely on CakeDC/Users plugin for Auth, in case you need to define Auth for your API,
-ensure *CakeDC/Users* plugin is installed and loaded from your `bootstrap.php`.
+Dependency Injection middleware
+-------------------------------
 
-### Configuration and Loading
+If your Services or Actions take constructor-injected dependencies, register the container injector in `Application::middleware()`:
 
+```php
+use CakeDC\Api\Middleware\ContainerInjectorMiddleware;
+
+public function middleware(MiddlewareQueue $middleware): MiddlewareQueue
+{
+    return $middleware
+        // ...
+        ->add(new ContainerInjectorMiddleware($this->getContainer()));
+}
 ```
-Configure::write('Users.config', ['users']);
-Plugin::load('CakeDC/Users', ['bootstrap' => false, 'routes' => true]);
+
+See [di.md](di.md) for details on how the container is propagated to services and actions.
+
+Authentication and Authorization
+--------------------------------
+
+Auth is delegated to `cakephp/authentication` and `cakephp/authorization`. The plugin ships `CakeDC\Api\ApiInitializer` which wires the authentication identifiers/authenticators (Session, Form, Token, JWT) and the authorization resolver chain (`ApiRbac`).
+
+To enable RBAC, copy the default permissions template into your app:
+
+```bash
+cp vendor/cakedc/cakephp-api/config/api_permissions.php.default config/api_permissions.php
 ```
-Check more details about how CakeDC/Users plugin could be configured here: https://github.com/CakeDC/users/blob/master/Docs/Documentation/Configuration.md
+
+> **Warning** — the shipped default grants **public access to every service and action** (`bypassAuth => true`). Edit `config/api_permissions.php` to restrict access before deploying. See [auth.md](auth.md) for the permission rule syntax.
+
+Verifying the install
+---------------------
+
+After installation, the plugin exposes:
+
+* `GET /api/list` — list of all auto-discovered services (tables).
+* `GET /api/describe/{service}` — schema and metadata for one service.
+* `GET /api/{table}` — auto-CRUD index for any ORM table (via `FallbackService`).
+
+If you receive a 404 for `/api/...` routes, confirm `routes => true` is set on `addPlugin('CakeDC/Api', ...)` and that no middleware earlier in your stack short-circuits the request.

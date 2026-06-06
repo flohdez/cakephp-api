@@ -1,50 +1,111 @@
-JSend
-=====
+JSend renderer
+==============
 
-How to use?
------------
+`CakeDC\Api\Service\Renderer\JSendRenderer` is the default response renderer. It implements the [JSend specification](https://github.com/omniti-labs/jsend) — a small set of conventions for the shape of a JSON response from a web service.
 
-By default we are already using this configuration. Then you don't need to do anything more unless the basic configuration.
+Content type: `application/json`. Also accepts `text/json` and `text/javascript`.
 
+Enable
+------
 
-Response Types
---------------
+It is already the default. To enable it explicitly:
 
-**Success:** When an API call is successful, the JSend object is used as a simple envelope for the results, using the data key, as in the following example:
-
-**GET**
-
-When you use this route */api/list* and you have two controllers "Articles" and "Posts" for example you shall get this result.
-
+```php
+'Api' => [
+    'renderer' => 'CakeDC/Api.JSend',
+],
 ```
+
+Envelope
+--------
+
+Every response uses the same top-level envelope:
+
+| Field | Type | When present |
+| ----- | ---- | ------------ |
+| `status` | string | Always. `"success"` for 2xx/3xx, `"error"` for 4xx/5xx. |
+| `data` | mixed | Always. The payload (entity, list, or `null` on most errors). Validation errors land here. |
+| `message` | string | Errors. Human-readable summary. |
+| `code` | int | Errors. The HTTP status code. |
+| `pagination` | object | When emitted by `Paginate` / `CursorPaginate`. |
+| `links` | array | When emitted by `CrudHateoas`. |
+| `trace` | array | Only when `Configure::read('debug')` is `true`. |
+
+### Success — Index
+
+`GET /api/blogs?limit=2`
+
+```json
 {
     "status": "success",
     "data": [
-        "articles",
-        "posts"
+        {"id": 1, "name": "alex"},
+        {"id": 2, "name": "frenk"}
     ],
-    "links": []
+    "pagination": {"page": 1, "limit": 2, "pages": 12, "count": 23}
 }
 ```
 
-**POST**
+### Success — View
 
-When you use this route */api/describe?token=YOUR_AUTH_TOKEN*. It'll describe your service. Here we are show an example using a service of the plugin.
+`GET /api/blogs/1`
 
-We need to send three fields in the post to do this request.
-
-```
-username: user
-password: password
-service: listing
-```
-
-This will give a response like that:
-```
+```json
 {
     "status": "success",
-    "data": [],
-    "links": []
+    "data": {"id": 1, "name": "alex", "description": "alex blog"},
+    "links": [
+        {"name": "index",  "href": "/api/blogs",         "rel": "blogs",  "method": "GET"},
+        {"name": "edit",   "href": "/api/blogs/1",       "rel": "blogs",  "method": "PUT"},
+        {"name": "delete", "href": "/api/blogs/1",       "rel": "blogs",  "method": "DELETE"}
+    ]
 }
 ```
 
+### Error — record not found
+
+`GET /api/blogs/9999`
+
+```json
+{
+    "status": "error",
+    "message": "Record not found in table \"blogs\"",
+    "code": 404,
+    "data": null
+}
+```
+
+### Error — validation failed
+
+`POST /api/blogs` with missing required fields:
+
+```json
+{
+    "status": "error",
+    "message": "Validation failed",
+    "code": 422,
+    "data": {
+        "name": {"_required": "This field is required"}
+    }
+}
+```
+
+### Error — debug trace
+
+When `debug` is on, the envelope includes a stack trace:
+
+```json
+{
+    "status": "error",
+    "message": "Something exploded",
+    "code": 500,
+    "data": null,
+    "trace": ["…", "…"]
+}
+```
+
+Notes
+-----
+
+* The renderer merges the action's primary payload with any auxiliary payload contributed by extensions (e.g. `pagination`, `links`). Conflicting keys are last-write-wins, with the action's `data` taking precedence.
+* The HTTP status code on the response is taken from `Result::getCode()`. Override it from your action by calling `$this->getResult()->setCode(...)` before returning.

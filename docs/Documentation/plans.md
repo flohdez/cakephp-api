@@ -1,51 +1,55 @@
-# LIST CURRENT FEATURES
+Roadmap and feature status
+==========================
 
-* All api defined as a services containing diferent actions.
-* Rest oriented API organization.
-* Versioning support
-* Full range of CRUD operations with autogeneration based on cakephp Table
-* Plugin fully implemented two level nesting for resources. It is possible to improve system for more deep nesting.
-* Customizable resource endpoints
-* Index query Sorting support (2 extensions provided)
-* Index query Filtering support (extension provided)
-* Index query page-limit Pagination support 
-* Index query since-limit Pagination support (twitter style)
-* Self documentation using OPTIONS service method.
-* HATEOAS partially done support.
-* Raw, JSON (plain and JSend), XML Rendering of response output. Custom renderers supported
-* CORS Cross-Origin Resource Sharing (extension provided)
+Current features (10.x)
+-----------------------
 
-* Any action could be library driven or execute custom user code stored in separate class.
-* Auth done as custom Autenticate+Authorize system based on cakephp AuthComponent but for auth Services and Actions.
+### Service & action architecture
+* API surface modeled as **Services** containing **Actions**, with a documented event lifecycle (`Action.beforeProcess` → `onAuth` → `beforeValidate` → `beforeExecute` → `afterProcess`).
+* Built-in service bases: `CrudService`, `NestedCrudService`, `FallbackService` (auto-CRUD for any Table), `ListingService`, `DescribeService`.
+* Routing via `ApiRouter` under `/api/{service}/...`, with optional URL versioning (`/api/v1/...`).
+* Dependency injection through CakePHP's container via `ContainerInjectorMiddleware`.
 
+### CRUD
+* Full CRUD over any ORM Table with automatic association handling.
+* Two-level nested resources (parent → child) via `NestedCrudService` / `FallbackService`.
+* Bulk endpoints (`bulkAdd` / `bulkEdit` / `bulkDelete`) via the `CollectionExtension`.
+* OPTIONS-based self-description per resource via `CrudDescribeAction`.
 
-## Extensions
-* Cors provide cors headers.
-* CrudAutocompleteList preparing lists for autocompleters on client side.
-* CrudHateoas
-* CrudRelations
-* Nested
-* Filter
-* FilterParameter
-* CursorPaginate
-* Paginate
-* ExtendedSort
-* Sort
+### Index extensions
+* `Paginate` — offset/limit pagination with `page`/`limit`/`pages`/`count` metadata.
+* `CursorPaginate` — Twitter-style cursor pagination (`since_id` / `max_id`).
+* `Sort` — single-field sort via `sort`/`direction`.
+* `ExtendedSort` — multi-field JSON-encoded sort.
+* `Filter` — per-field WHERE conditions with comparison/LIKE suffixes (`$ge`, `$le`, `$like`, etc.).
+* `CrudRelations` — eager-load related entities via `include_relations` / `include_direct`.
+* `CrudHateoas` — HATEOAS `links` metadata for index/view/add/edit.
+* `CrudAutocompleteList` — minimal id/display payload for typeahead UIs.
+* `Nested` — parent-key filtering for nested resources.
 
-# LIST FEATURES STATUS
+### Other extensions
+* `Cors` — configurable CORS headers for cross-origin clients.
+* `Log` (service-level) — request/response logging with timing.
+* `OptionsHandler` (service-level) — short-circuits HTTP OPTIONS with CORS headers.
 
-* Auth
+### Renderers
+* `JSend` (default), `Json`, `Xml`, `Raw`, `File`, `Flysystem`.
 
+### Auth
+* Authentication delegated to `cakephp/authentication`: Session, Form, Token, JWT (HS512) — wired in `ApiInitializer::getAuthenticationService()`.
+* Authorization delegated to `cakephp/authorization` with `ApiRbac` (config-driven role/service/action/method rules).
+* JWT login / refresh / social-login actions ship with the plugin.
 
-# SELECT MIN FEATURES TO GO OUT AND ESTIMATE
+Status notes
+------------
 
+* The pre-10.x in-plugin Auth component (Token authenticator, Simple Rbac authorize) has been **removed**. Auth now flows through the standard CakePHP authentication/authorization middlewares.
+* The PSR-7 middleware migration is complete; legacy `RequestHandlerMiddleware` is retained only as a thin compatibility shim and should not be used in new code.
 
+Desired / future features
+-------------------------
 
-# LIST DESIRED FEATURES 
-
-* Bulk Inserts
-* HATEOAS (we already have EntityDescriptionInterface and EntityLabelsInterface).
-* Rate Limiting and throttling extension
-* File Storage api
-* Migrate to middleware system
-
+* Deeper nesting beyond two levels.
+* Rate limiting / throttling extension.
+* File storage API on top of the existing `FlysystemRenderer`.
+* GraphQL adapter on top of the Service/Action layer.

@@ -1,56 +1,117 @@
-Collections
-==========
+Collections (bulk endpoints)
+============================
 
-Collection actions allow to process many entities on the same endpoint call. 
-This feature was created to allow easy integration with bulk actions, allowing to 
-delete/edit/add many entities.
+Collection actions process many entities in a single request, so a client can add, edit, or delete a batch of records via one HTTP call. The plugin ships three reusable actions and an opt-in `CollectionExtension` that wires them up at `/{resource}/bulk`.
 
-Adding collections to your own service is easy, use the `initialize()` method of your Service class.
+Bundled classes
+---------------
 
-* Use mapAction, map 3 routes to cover add/edit/delete
+| Class | Behavior |
+| ----- | -------- |
+| `CakeDC\Api\Service\Action\Collection\AddEditAction` | POST (add) or PUT (edit) a numerically-indexed array of entity payloads. |
+| `CakeDC\Api\Service\Action\Collection\DeleteAction` | DELETE a numerically-indexed array of entities (only their `id` is required). |
+| `CakeDC\Api\Service\Action\Collection\CollectionAction` | Base used by the two above; not registered directly. |
+
+Enabling bulk routes
+--------------------
+
+### Option A — `CollectionExtension`
+
+Attach `CakeDC\Api\Service\Extension\CollectionExtension` to your Service. On `Service.beforeDispatch`, it auto-registers the three routes (POST/PUT/DELETE on `/bulk`) with CORS support.
 
 ```php
-$this->mapAction('bulkAdd', AddEditAction::class, [
-    'method' => ['POST'],
-    'mapCors' => true,
-    'path' => 'bulk'
-]);
-$this->mapAction('bulkEdit', AddEditAction::class, [
-    'method' => ['PUT'],
-    'mapCors' => true,
-    'path' => 'bulk'
-]);
-$this->mapAction('bulkDelete', DeleteAction::class, [
-    'method' => ['DELETE'],
-    'mapCors' => true,
-    'path' => 'bulk'
-]);
+namespace App\Service;
+
+use CakeDC\Api\Service\CrudService;
+use CakeDC\Api\Service\Extension\CollectionExtension;
+
+class PostsService extends CrudService
+{
+    public array $extensions = [CollectionExtension::class];
+}
 ```
 
-If you need additional features, you can extend the specific actions 
-and override the mapping configuration to use your own implementation.
+### Option B — manual `mapAction()`
 
-* Using collection endpoints
+Useful if you want to swap in custom action classes or change the path:
 
-Here are a couple examples, curl based
+```php
+use CakeDC\Api\Service\Action\Collection\AddEditAction;
+use CakeDC\Api\Service\Action\Collection\DeleteAction;
 
-  * Edit post with id 15, and add a new post
+public function initialize(): void
+{
+    parent::initialize();
 
+    $this->mapAction('bulkAdd', AddEditAction::class, [
+        'method' => ['POST'],   'mapCors' => true, 'path' => 'bulk',
+    ]);
+    $this->mapAction('bulkEdit', AddEditAction::class, [
+        'method' => ['PUT'],    'mapCors' => true, 'path' => 'bulk',
+    ]);
+    $this->mapAction('bulkDelete', DeleteAction::class, [
+        'method' => ['DELETE'], 'mapCors' => true, 'path' => 'bulk',
+    ]);
+}
 ```
-    curl --request POST \
-      --url http://collections.3dev/api/posts/bulk \
-      --header 'content-type: multipart/form-data; boundary=---011000010111000001101001' \
-      --form '0[title]=edit existing post title for id 15' \
-      --form '1[title]=this is a new post' \
-      --form '0[id]=15'
+
+Payload shape
+-------------
+
+Bulk endpoints expect a **numerically-indexed array** of entity payloads — each top-level numeric key carries one entity's fields.
+
+### Bulk add + edit (mixed)
+
+When a payload entry includes an `id`, it is treated as an edit; otherwise it's an add.
+
+```bash
+curl --request POST \
+  --url https://myapi.com/api/posts/bulk \
+  --header 'content-type: multipart/form-data; boundary=---xxx' \
+  --form '0[id]=15'                                            \
+  --form '0[title]=edit existing post title for id 15'         \
+  --form '1[title]=this is a new post'
 ```
-  
-  * Delete 2 entities with id's 14 and 15
-  
-  ```
-    curl --request DELETE \
-      --url http://collections.3dev/api/posts/bulk \
-      --header 'content-type: multipart/form-data; boundary=---011000010111000001101001' \
-      --form '1[id]=14' \
-      --form '0[id]=15' 
-  ```
+
+JSON works too:
+
+```bash
+curl -X POST -H 'content-type: application/json' \
+  --data '[{"id":15,"title":"edit existing post"},{"title":"new post"}]' \
+  "https://myapi.com/api/posts/bulk"
+```
+
+### Bulk delete
+
+Each entry must include the primary key.
+
+```bash
+curl --request DELETE \
+  --url https://myapi.com/api/posts/bulk \
+  --header 'content-type: application/json' \
+  --data '[{"id":14},{"id":15}]'
+```
+
+Response shape
+--------------
+
+Per-entity results are returned in a parallel array. Successful entries carry the saved entity; failed entries carry the validation errors at the same index.
+
+```json
+{
+  "status": "success",
+  "data": [
+    {"id": 15, "title": "edit existing post title for id 15"},
+    {"id": 26, "title": "this is a new post"}
+  ]
+}
+```
+
+If any entry fails validation, the response is JSend `error` and `data` contains entity-shaped error objects for the failing indexes.
+
+Notes
+-----
+
+* All entries run in a single transaction by default; a failure rolls the batch back.
+* The bulk routes inherit the parent service's auth / extension config, so RBAC permissions on `bulkAdd` / `bulkEdit` / `bulkDelete` should be set explicitly in `config/api_permissions.php` if you've locked down the regular CRUD actions.
+* For more advanced merge / dedupe behavior, subclass `AddEditAction` and reference your subclass from `mapAction()` instead of the bundled one.
